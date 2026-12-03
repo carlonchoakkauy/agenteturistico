@@ -1,179 +1,223 @@
-/* style.css - Estilo oscuro y moderno, responsive */
+// script.js - Lógica del chat del "Agente de viaje"
 
-:root {
-  --fondo: #0b1020;
-  --superficie: #131a2e;
-  --superficie-2: #1d2742;
-  --borde: #26304d;
-  --texto: #e8ecf6;
-  --texto-suave: #9aa6c4;
-  --acento: #2f66e0;
-  --error-fondo: #3a1d28;
-  --error-borde: #7a2e45;
-  --error-texto: #ffd5de;
-}
+// ---------- Constantes ----------
+const LIMITE_CARACTERES = 500;
+const TIEMPO_LIMITE_MS = 30000;      // 30 segundos de espera máxima
+const PAUSA_ENTRE_ENVIOS_MS = 1500;  // 1,5 segundos entre envíos
+const CLAVE_SESION = "sessionId";
+const AVISO_SIN_URL = "Falta pegar la URL de tu webhook en config.js";
 
-* { box-sizing: border-box; }
+// ---------- Elementos del DOM ----------
+const zonaDeChat = document.getElementById("zona-de-chat");
+const listaMensajes = document.getElementById("mensajes");
+const indicadorEstado = document.getElementById("estado");
+const zonaDeEscritura = document.getElementById("zona-de-escritura");
+const campoMensaje = document.getElementById("campo-mensaje");
+const contador = document.getElementById("contador");
+const botonEnviar = document.getElementById("boton-enviar");
 
-body {
-  margin: 0;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  color: var(--texto);
-  background: radial-gradient(circle at top, #16204a 0%, var(--fondo) 55%);
-}
+// ---------- Estado de la app ----------
+let sessionIdEnMemoria = null; // se usa si localStorage no está disponible
+let enviando = false;
 
-[hidden] { display: none !important; }
+// ---------- sessionId ----------
 
-/* Contenedor principal: ocupa toda la altura de la pantalla */
-.app {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  height: 100vh;
-  height: 100dvh;
-  max-width: 860px;
-  margin: 0 auto;
-  padding: 16px;
+// Crea un identificador único
+function crearSessionId() {
+  if (window.crypto && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "sesion-" + Date.now() + "-" + Math.random().toString(36).slice(2);
 }
 
-/* Encabezado */
-.encabezado {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 16px;
-  padding: 0 4px;
-}
-.encabezado h1 { margin: 0; font-size: 22px; }
-.encabezado p { margin: 0; font-size: 14px; color: var(--texto-suave); }
-
-/* zona de chat */
-.zona-de-chat {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--superficie);
-  border: 1px solid var(--borde);
-  border-radius: 18px;
-  overflow: hidden;
+// Lo busca en localStorage; si no existe lo crea y lo guarda
+function obtenerSessionId() {
+  try {
+    let id = localStorage.getItem(CLAVE_SESION);
+    if (!id) {
+      id = crearSessionId();
+      localStorage.setItem(CLAVE_SESION, id);
+    }
+    return id;
+  } catch (error) {
+    // Sin almacenamiento: usamos una variable en memoria
+    if (!sessionIdEnMemoria) sessionIdEnMemoria = crearSessionId();
+    return sessionIdEnMemoria;
+  }
 }
 
-.mensajes {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 18px;
+// Se genera UNA sola vez al iniciar y se reutiliza en todos los envíos
+const sessionId = obtenerSessionId();
+
+// ---------- Interfaz ----------
+
+// Agrega una burbuja al chat (siempre con textContent)
+function agregarBurbuja(texto, tipo) {
+  const burbuja = document.createElement("div");
+  burbuja.className = "burbuja burbuja-" + tipo; // usuario | agente | error
+  burbuja.textContent = texto;
+  listaMensajes.appendChild(burbuja);
+  listaMensajes.scrollTop = listaMensajes.scrollHeight;
 }
 
-/* Burbujas */
-.burbuja {
-  max-width: 80%;
-  padding: 12px 14px;
-  line-height: 1.5;
-  font-size: 15px;
-  white-space: pre-wrap;       /* respeta los saltos de línea */
-  overflow-wrap: anywhere;
-}
-.burbuja-agente {
-  align-self: flex-start;
-  background: var(--superficie-2);
-  border-radius: 16px 16px 16px 4px;
-}
-.burbuja-usuario {
-  align-self: flex-end;
-  background: var(--acento);
-  color: #ffffff;
-  border-radius: 16px 16px 4px 16px;
-}
-.burbuja-error {
-  align-self: flex-start;
-  background: var(--error-fondo);
-  border: 1px solid var(--error-borde);
-  color: var(--error-texto);
-  border-radius: 16px 16px 16px 4px;
+// Estados: "cargando", "exito" o "error"
+function cambiarEstado(estado) {
+  zonaDeChat.dataset.estado = estado;
+  const cargando = estado === "cargando";
+  indicadorEstado.hidden = !cargando;
+  indicadorEstado.textContent = cargando ? "El agente está escribiendo…" : "";
 }
 
-/* Indicador "escribiendo" */
-.estado {
-  margin: 0;
-  padding: 0 18px 14px;
-  font-size: 14px;
-  color: var(--texto-suave);
-  animation: pulso 1.2s ease-in-out infinite;
-}
-@keyframes pulso { 50% { opacity: 0.4; } }
-
-/* zona de escritura */
-.zona-de-escritura {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  background: var(--superficie);
-  border: 1px solid var(--borde);
-  border-radius: 18px;
+function bloquearControles(bloquear) {
+  campoMensaje.disabled = bloquear;
+  botonEnviar.disabled = bloquear;
 }
 
-textarea {
-  width: 100%;
-  min-height: 56px;
-  max-height: 160px;
-  padding: 12px;
-  font-family: inherit;
-  font-size: 16px;            /* evita el zoom automático en celulares */
-  color: var(--texto);
-  background: #0e1527;
-  border: 1px solid var(--borde);
-  border-radius: 12px;
-  resize: none;
-}
-textarea::placeholder { color: var(--texto-suave); }
-textarea:focus { outline: 2px solid var(--acento); outline-offset: 1px; }
-
-.barra-envio {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.contador { font-size: 13px; color: var(--texto-suave); }
-
-button {
-  min-height: 44px;
-  padding: 0 24px;
-  font-family: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  color: #ffffff;
-  background: var(--acento);
-  border: 0;
-  border-radius: 12px;
-  cursor: pointer;
-}
-button:hover:not(:disabled) { filter: brightness(1.1); }
-button:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
-button:disabled, textarea:disabled { opacity: 0.5; cursor: not-allowed; }
-
-/* Solo para lectores de pantalla */
-.solo-lectores {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
+function liberarControles() {
+  enviando = false;
+  bloquearControles(false);
+  campoMensaje.focus();
 }
 
-/* Celulares */
-@media (max-width: 600px) {
-  .app { padding: 10px; gap: 10px; }
-  .burbuja { max-width: 90%; }
-  .mensajes { padding: 14px; }
+function actualizarContador() {
+  contador.textContent = campoMensaje.value.length + " / " + LIMITE_CARACTERES;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .estado { animation: none; }
+// ---------- Webhook ----------
+
+// ¿Falta configurar la URL?
+function urlSinConfigurar() {
+  if (typeof WEBHOOK_URL === "undefined") return true;
+  const url = String(WEBHOOK_URL).trim();
+  return url === "" || url.includes("ACA VA");
 }
+
+// Envía el mensaje a Make con un límite de 30 segundos
+async function pedirRespuesta(mensaje) {
+  const controlador = new AbortController();
+  const temporizador = setTimeout(() => controlador.abort(), TIEMPO_LIMITE_MS);
+  try {
+    const respuesta = await fetch(WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId, mensaje, fecha: new Date().toISOString() }),
+      signal: controlador.signal
+    });
+    const texto = await respuesta.text();
+    return { ok: respuesta.ok, status: respuesta.status, texto };
+  } finally {
+    clearTimeout(temporizador);
+  }
+}
+
+// Saca el texto a mostrar a partir de lo que respondió Make
+function extraerRespuesta(textoCrudo) {
+  const texto = textoCrudo.trim();
+  if (texto === "") return "(respuesta vacía)";
+
+  let datos;
+  try {
+    datos = JSON.parse(texto);
+  } catch (error) {
+    return texto; // No es JSON: se muestra tal cual (ej. "Accepted")
+  }
+
+  if (datos && typeof datos === "object" && !Array.isArray(datos)) {
+    const campos = ["response", "respuesta", "message", "mensaje"];
+    for (const campo of campos) {
+      const valor = datos[campo];
+      if (typeof valor === "string" && valor.trim() !== "") return valor;
+    }
+    return "Make respondió, pero sin el campo response";
+  }
+  return texto; // JSON que no es un objeto: se muestra tal cual
+}
+
+// Muestra el resultado en el chat
+function mostrarResultado(resultado) {
+  if (!resultado.ok) {
+    agregarBurbuja(
+      "Make respondió con error (código " + resultado.status + "). " +
+      "Revisá que tu escenario esté en Active o que hayas apretado Run once.",
+      "error"
+    );
+    return;
+  }
+  agregarBurbuja(extraerRespuesta(resultado.texto), "agente");
+}
+
+// Mensaje distinto para tiempo agotado, falla de red u otro problema
+function mensajeDeError(error) {
+  if (error && error.name === "AbortError") {
+    return "La respuesta tardó más de 30 segundos. Probá de nuevo en un momento.";
+  }
+  if (error instanceof TypeError) {
+    return "No se pudo conectar con el servidor. Revisá tu conexión a internet.";
+  }
+  return "Ocurrió un error inesperado. Probá de nuevo.";
+}
+
+// ---------- Envío ----------
+
+async function manejarEnvio(evento) {
+  evento.preventDefault();
+  if (enviando) return;
+
+  const mensaje = campoMensaje.value.trim();
+  if (mensaje === "") return;
+
+  // Validación de longitud
+  if (mensaje.length > LIMITE_CARACTERES) {
+    agregarBurbuja("El mensaje supera los " + LIMITE_CARACTERES + " caracteres.", "error");
+    return;
+  }
+
+  agregarBurbuja(mensaje, "usuario");
+  campoMensaje.value = "";
+  actualizarContador();
+
+  // Si la URL no está configurada, no se hace el fetch
+  if (urlSinConfigurar()) {
+    agregarBurbuja(AVISO_SIN_URL, "error");
+    cambiarEstado("error");
+    return;
+  }
+
+  enviando = true;
+  bloquearControles(true);
+  cambiarEstado("cargando");
+
+  try {
+    const resultado = await pedirRespuesta(mensaje);
+    mostrarResultado(resultado);
+    cambiarEstado(resultado.ok ? "exito" : "error");
+  } catch (error) {
+    agregarBurbuja(mensajeDeError(error), "error");
+    cambiarEstado("error");
+  } finally {
+    // Nunca dejamos la pantalla en "cargando"
+    if (zonaDeChat.dataset.estado === "cargando") cambiarEstado("error");
+    // Pausa mínima antes de permitir otro envío
+    setTimeout(liberarControles, PAUSA_ENTRE_ENVIOS_MS);
+  }
+}
+
+// ---------- Inicio ----------
+
+zonaDeEscritura.addEventListener("submit", manejarEnvio);
+campoMensaje.addEventListener("input", actualizarContador);
+
+// Enter envía; Shift + Enter hace un salto de línea
+campoMensaje.addEventListener("keydown", (evento) => {
+  if (evento.key === "Enter" && !evento.shiftKey) {
+    evento.preventDefault();
+    zonaDeEscritura.requestSubmit();
+  }
+});
+
+agregarBurbuja(
+  "¡Hola! Soy tu agente de viaje. Preguntame por destinos, precios y todo lo que necesites para planear tu viaje.",
+  "agente"
+);
+cambiarEstado("exito");
+actualizarContador();
